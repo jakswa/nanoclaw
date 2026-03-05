@@ -6,12 +6,13 @@ import { CronExpressionParser } from 'cron-parser';
 import { DATA_DIR, IPC_POLL_INTERVAL, TIMEZONE } from './config.js';
 import { AvailableGroup } from './container-runner.js';
 import { createTask, deleteTask, getTaskById, updateTask } from './db.js';
-import { isValidGroupFolder } from './group-folder.js';
+import { isValidGroupFolder, resolveGroupFolderPath } from './group-folder.js';
 import { logger } from './logger.js';
 import { RegisteredGroup } from './types.js';
 
 export interface IpcDeps {
   sendMessage: (jid: string, text: string) => Promise<void>;
+  sendFile: (jid: string, filePath: string, filename: string, caption?: string) => Promise<void>;
   registeredGroups: () => Record<string, RegisteredGroup>;
   registerGroup: (jid: string, group: RegisteredGroup) => void;
   syncGroups: (force: boolean) => Promise<void>;
@@ -85,6 +86,39 @@ export function startIpcWatcher(deps: IpcDeps): void {
                     { chatJid: data.chatJid, sourceGroup },
                     'IPC message sent',
                   );
+                  // Handle optional file attachment
+                  if (data.file && data.file.path && data.file.filename) {
+                    const containerPath: string = data.file.path;
+                    // Validate path is within /workspace/group/
+                    if (!containerPath.startsWith('/workspace/group/')) {
+                      logger.warn(
+                        { path: containerPath, sourceGroup },
+                        'IPC file path outside /workspace/group/ — blocked',
+                      );
+                    } else {
+                      const relative = containerPath.slice('/workspace/group/'.length);
+                      const groupDir = resolveGroupFolderPath(sourceGroup);
+                      const hostPath = path.resolve(groupDir, relative);
+                      // Second path-traversal check
+                      if (!hostPath.startsWith(groupDir + path.sep) && hostPath !== groupDir) {
+                        logger.warn(
+                          { hostPath, groupDir, sourceGroup },
+                          'IPC file path traversal attempt blocked',
+                        );
+                      } else {
+                        await deps.sendFile(
+                          data.chatJid,
+                          hostPath,
+                          data.file.filename,
+                          data.file.caption,
+                        );
+                        logger.info(
+                          { chatJid: data.chatJid, filename: data.file.filename, sourceGroup },
+                          'IPC file sent',
+                        );
+                      }
+                    }
+                  }
                 } else {
                   logger.warn(
                     { chatJid: data.chatJid, sourceGroup },

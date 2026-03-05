@@ -45,9 +45,12 @@ server.tool(
   {
     text: z.string().describe('The message text to send'),
     sender: z.string().optional().describe('Your role/identity name (e.g. "Researcher"). When set, messages appear from a dedicated bot in Telegram.'),
+    file_path: z.string().optional().describe('Path to a file to attach (must be within /workspace/group/)'),
+    file_caption: z.string().optional().describe('Caption for the file attachment'),
+    file_name: z.string().optional().describe('Override filename shown to the recipient (defaults to basename of file_path)'),
   },
   async (args) => {
-    const data: Record<string, string | undefined> = {
+    const data: Record<string, unknown> = {
       type: 'message',
       chatJid,
       text: args.text,
@@ -55,6 +58,14 @@ server.tool(
       groupFolder,
       timestamp: new Date().toISOString(),
     };
+
+    if (args.file_path) {
+      data.file = {
+        path: args.file_path,
+        filename: args.file_name || path.basename(args.file_path),
+        caption: args.file_caption,
+      };
+    }
 
     writeIpcFile(MESSAGES_DIR, data);
 

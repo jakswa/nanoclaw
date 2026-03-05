@@ -1,8 +1,9 @@
 import fs from 'fs';
+import path from 'path';
 
 import { Bot, InputFile } from 'grammy';
 
-import { ASSISTANT_NAME, TRIGGER_PATTERN } from '../config.js';
+import { ASSISTANT_NAME, GROUPS_DIR, TRIGGER_PATTERN } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { logger } from '../logger.js';
 import { registerChannel, ChannelOpts } from './registry.js';
@@ -167,14 +168,45 @@ export class TelegramChannel implements Channel {
       });
     };
 
-    this.bot.on('message:photo', (ctx) => storeNonText(ctx, '[Photo]'));
+    this.bot.on('message:document', async (ctx) => {
+      const chatJid = `tg:${ctx.chat.id}`;
+      const group = this.opts.registeredGroups()[chatJid];
+      if (!group) return;
+
+      const doc = ctx.message.document;
+      const filename = doc.file_name || 'file';
+      const localPath = await this.downloadAttachment(group.folder, ctx.message.message_id, filename, doc.file_id);
+
+      if (localPath) {
+        const containerPath = `/workspace/group/attachments/${path.basename(localPath)}`;
+        storeNonText(ctx, `[Attachment: ${containerPath}]`);
+      } else {
+        storeNonText(ctx, `[Document: ${filename} — download failed]`);
+      }
+    });
+
+    this.bot.on('message:photo', async (ctx) => {
+      const chatJid = `tg:${ctx.chat.id}`;
+      const group = this.opts.registeredGroups()[chatJid];
+      if (!group) return;
+
+      // Use the largest photo (last in array)
+      const photos = ctx.message.photo;
+      const largest = photos[photos.length - 1];
+      const filename = `photo-${ctx.message.message_id}.jpg`;
+      const localPath = await this.downloadAttachment(group.folder, ctx.message.message_id, filename, largest.file_id);
+
+      if (localPath) {
+        const containerPath = `/workspace/group/attachments/${path.basename(localPath)}`;
+        storeNonText(ctx, `[Attachment: ${containerPath}]`);
+      } else {
+        storeNonText(ctx, '[Photo — download failed]');
+      }
+    });
+
     this.bot.on('message:video', (ctx) => storeNonText(ctx, '[Video]'));
     this.bot.on('message:voice', (ctx) => storeNonText(ctx, '[Voice message]'));
     this.bot.on('message:audio', (ctx) => storeNonText(ctx, '[Audio]'));
-    this.bot.on('message:document', (ctx) => {
-      const name = ctx.message.document?.file_name || 'file';
-      storeNonText(ctx, `[Document: ${name}]`);
-    });
     this.bot.on('message:sticker', (ctx) => {
       const emoji = ctx.message.sticker?.emoji || '';
       storeNonText(ctx, `[Sticker ${emoji}]`);
@@ -255,6 +287,42 @@ export class TelegramChannel implements Channel {
       await this.bot.api.sendChatAction(numericId, 'typing');
     } catch (err) {
       logger.debug({ jid, err }, 'Failed to send Telegram typing indicator');
+    }
+  }
+
+  private async downloadAttachment(
+    groupFolder: string,
+    msgId: number,
+    filename: string,
+    fileId: string,
+  ): Promise<string | null> {
+    if (!this.bot) return null;
+    try {
+      const file = await this.bot.api.getFile(fileId);
+      if (!file.file_path) {
+        logger.warn({ fileId }, 'Telegram file has no file_path');
+        return null;
+      }
+
+      const url = `https://api.telegram.org/file/bot${this.botToken}/${file.file_path}`;
+      const response = await fetch(url);
+      if (!response.ok) {
+        logger.warn({ fileId, status: response.status }, 'Telegram file download failed');
+        return null;
+      }
+
+      const attachDir = path.join(GROUPS_DIR, groupFolder, 'attachments');
+      fs.mkdirSync(attachDir, { recursive: true });
+      const safeName = `${msgId}-${filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const localPath = path.join(attachDir, safeName);
+
+      const buffer = Buffer.from(await response.arrayBuffer());
+      fs.writeFileSync(localPath, buffer);
+      logger.info({ filename: safeName, size: buffer.length }, 'Telegram attachment downloaded');
+      return localPath;
+    } catch (err) {
+      logger.error({ fileId, filename, err }, 'Failed to download Telegram attachment');
+      return null;
     }
   }
 

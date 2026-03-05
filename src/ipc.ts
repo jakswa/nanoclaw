@@ -12,7 +12,12 @@ import { RegisteredGroup } from './types.js';
 
 export interface IpcDeps {
   sendMessage: (jid: string, text: string) => Promise<void>;
-  sendFile: (jid: string, filePath: string, filename: string, caption?: string) => Promise<void>;
+  sendFile: (
+    jid: string,
+    filePath: string,
+    filename: string,
+    caption?: string,
+  ) => Promise<void>;
   registeredGroups: () => Record<string, RegisteredGroup>;
   registerGroup: (jid: string, group: RegisteredGroup) => void;
   syncGroups: (force: boolean) => Promise<void>;
@@ -96,11 +101,16 @@ export function startIpcWatcher(deps: IpcDeps): void {
                         'IPC file path outside /workspace/group/ — blocked',
                       );
                     } else {
-                      const relative = containerPath.slice('/workspace/group/'.length);
+                      const relative = containerPath.slice(
+                        '/workspace/group/'.length,
+                      );
                       const groupDir = resolveGroupFolderPath(sourceGroup);
                       const hostPath = path.resolve(groupDir, relative);
                       // Second path-traversal check
-                      if (!hostPath.startsWith(groupDir + path.sep) && hostPath !== groupDir) {
+                      if (
+                        !hostPath.startsWith(groupDir + path.sep) &&
+                        hostPath !== groupDir
+                      ) {
                         logger.warn(
                           { hostPath, groupDir, sourceGroup },
                           'IPC file path traversal attempt blocked',
@@ -113,7 +123,11 @@ export function startIpcWatcher(deps: IpcDeps): void {
                           data.file.caption,
                         );
                         logger.info(
-                          { chatJid: data.chatJid, filename: data.file.filename, sourceGroup },
+                          {
+                            chatJid: data.chatJid,
+                            filename: data.file.filename,
+                            sourceGroup,
+                          },
                           'IPC file sent',
                         );
                       }

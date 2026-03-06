@@ -1,6 +1,7 @@
-import { ChildProcess } from 'child_process';
+import { ChildProcess, execFile } from 'child_process';
 import { CronExpressionParser } from 'cron-parser';
 import fs from 'fs';
+import path from 'path';
 
 import { ASSISTANT_NAME, SCHEDULER_POLL_INTERVAL, TIMEZONE } from './config.js';
 import {
@@ -60,6 +61,77 @@ export function computeNextRun(task: ScheduledTask): string | null {
   }
 
   return null;
+}
+
+interface ScriptResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+const SCRIPT_TIMEOUT_MS = 30_000;
+const SCRIPT_MAX_OUTPUT = 64 * 1024; // 64KB
+
+/**
+ * Load key=value pairs from a secrets.env file, if it exists.
+ */
+function loadSecretsEnv(groupDir: string): Record<string, string> {
+  const envPath = path.join(groupDir, 'secrets.env');
+  if (!fs.existsSync(envPath)) return {};
+  const vars: Record<string, string> = {};
+  const lines = fs.readFileSync(envPath, 'utf-8').split('\n');
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx < 1) continue;
+    const key = trimmed.slice(0, eqIdx);
+    let val = trimmed.slice(eqIdx + 1);
+    // Strip surrounding quotes
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    vars[key] = val;
+  }
+  return vars;
+}
+
+/**
+ * Run a script command in the context of a group directory.
+ * Normalizes the environment so scripts written inside containers
+ * (which use /workspace/group/) work on the host too.
+ */
+function runScript(command: string, groupDir: string): Promise<ScriptResult> {
+  const secrets = loadSecretsEnv(groupDir);
+  const binDir = path.join(groupDir, 'bin');
+
+  // Translate container paths to host paths in the command
+  const normalizedCommand = command.replace(/\/workspace\/group\//g, `${groupDir}/`);
+
+  return new Promise((resolve) => {
+    execFile(
+      'bash',
+      ['-c', normalizedCommand],
+      {
+        cwd: groupDir,
+        timeout: SCRIPT_TIMEOUT_MS,
+        maxBuffer: SCRIPT_MAX_OUTPUT,
+        env: {
+          ...process.env,
+          ...secrets,
+          PATH: `${binDir}:${process.env.PATH}`,
+          GROUP_DIR: groupDir,
+        },
+      },
+      (error, stdout, stderr) => {
+        resolve({
+          exitCode: error ? (error as any).code ?? 1 : 0,
+          stdout: stdout.toString(),
+          stderr: stderr.toString(),
+        });
+      },
+    );
+  });
 }
 
 export interface SchedulerDependencies {
@@ -143,8 +215,77 @@ async function runTask(
       schedule_value: t.schedule_value,
       status: t.status,
       next_run: t.next_run,
+      task_type: t.task_type,
     })),
   );
+
+  // Script tasks: run the pre-check script, only wake the AI if triggered
+  if (task.task_type === 'script' && task.script) {
+    const scriptResult = await runScript(task.script, groupDir);
+
+    if (scriptResult.exitCode !== 0) {
+      const errMsg = scriptResult.stderr.slice(0, 500) || `Exit code ${scriptResult.exitCode}`;
+      logger.warn(
+        { taskId: task.id, exitCode: scriptResult.exitCode, stderr: errMsg },
+        'Script task failed',
+      );
+      logTaskRun({
+        task_id: task.id,
+        run_at: new Date().toISOString(),
+        duration_ms: Date.now() - startTime,
+        status: 'error',
+        result: null,
+        error: errMsg,
+      });
+      const nextRun = computeNextRun(task);
+      updateTaskAfterRun(task.id, nextRun, `Script error: ${errMsg}`);
+      return;
+    }
+
+    let output: { triggered: boolean; summary?: string; data?: unknown };
+    try {
+      output = JSON.parse(scriptResult.stdout);
+    } catch {
+      const errMsg = 'Script produced invalid JSON output';
+      logger.warn({ taskId: task.id, stdout: scriptResult.stdout.slice(0, 200) }, errMsg);
+      logTaskRun({
+        task_id: task.id,
+        run_at: new Date().toISOString(),
+        duration_ms: Date.now() - startTime,
+        status: 'error',
+        result: null,
+        error: errMsg,
+      });
+      const nextRun = computeNextRun(task);
+      updateTaskAfterRun(task.id, nextRun, errMsg);
+      return;
+    }
+
+    if (!output.triggered) {
+      logger.debug({ taskId: task.id }, 'Script task not triggered');
+      logTaskRun({
+        task_id: task.id,
+        run_at: new Date().toISOString(),
+        duration_ms: Date.now() - startTime,
+        status: 'success',
+        result: 'not triggered',
+        error: null,
+      });
+      const nextRun = computeNextRun(task);
+      updateTaskAfterRun(task.id, nextRun, 'Not triggered');
+      return;
+    }
+
+    // Triggered — enrich the prompt and fall through to agent execution
+    logger.info(
+      { taskId: task.id, summary: output.summary },
+      'Script task triggered, waking agent',
+    );
+    task = {
+      ...task,
+      prompt: `${task.prompt}\n\nTrigger summary: ${output.summary || 'triggered'}\n\nData:\n${JSON.stringify(output.data, null, 2)}`,
+    };
+  }
 
   let result: string | null = null;
   let error: string | null = null;

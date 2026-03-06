@@ -649,6 +649,7 @@ export function writeTasksSnapshot(
     schedule_value: string;
     status: string;
     next_run: string | null;
+    task_type?: string;
   }>,
 ): void {
   // Write filtered tasks to the group's IPC directory

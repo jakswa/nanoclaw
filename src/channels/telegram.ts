@@ -175,7 +175,12 @@ export class TelegramChannel implements Channel {
 
       const doc = ctx.message.document;
       const filename = doc.file_name || 'file';
-      const localPath = await this.downloadAttachment(group.folder, ctx.message.message_id, filename, doc.file_id);
+      const localPath = await this.downloadAttachment(
+        group.folder,
+        ctx.message.message_id,
+        filename,
+        doc.file_id,
+      );
 
       if (localPath) {
         const containerPath = `/workspace/group/attachments/${path.basename(localPath)}`;
@@ -194,7 +199,12 @@ export class TelegramChannel implements Channel {
       const photos = ctx.message.photo;
       const largest = photos[photos.length - 1];
       const filename = `photo-${ctx.message.message_id}.jpg`;
-      const localPath = await this.downloadAttachment(group.folder, ctx.message.message_id, filename, largest.file_id);
+      const localPath = await this.downloadAttachment(
+        group.folder,
+        ctx.message.message_id,
+        filename,
+        largest.file_id,
+      );
 
       if (localPath) {
         const containerPath = `/workspace/group/attachments/${path.basename(localPath)}`;
@@ -307,7 +317,10 @@ export class TelegramChannel implements Channel {
       const url = `https://api.telegram.org/file/bot${this.botToken}/${file.file_path}`;
       const response = await fetch(url);
       if (!response.ok) {
-        logger.warn({ fileId, status: response.status }, 'Telegram file download failed');
+        logger.warn(
+          { fileId, status: response.status },
+          'Telegram file download failed',
+        );
         return null;
       }
 
@@ -318,10 +331,16 @@ export class TelegramChannel implements Channel {
 
       const buffer = Buffer.from(await response.arrayBuffer());
       fs.writeFileSync(localPath, buffer);
-      logger.info({ filename: safeName, size: buffer.length }, 'Telegram attachment downloaded');
+      logger.info(
+        { filename: safeName, size: buffer.length },
+        'Telegram attachment downloaded',
+      );
       return localPath;
     } catch (err) {
-      logger.error({ fileId, filename, err }, 'Failed to download Telegram attachment');
+      logger.error(
+        { fileId, filename, err },
+        'Failed to download Telegram attachment',
+      );
       return null;
     }
   }

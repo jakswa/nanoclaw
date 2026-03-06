@@ -43,7 +43,7 @@ server.tool(
   'send_message',
   "Send a message to the user or group immediately while you're still running. Use this for progress updates or to send multiple messages. You can call this multiple times. Note: when running as a scheduled task, your final output is NOT sent to the user — use this tool if you need to communicate with the user or group.",
   {
-    text: z.string().describe('The message text to send'),
+    text: z.string().describe('The message text to send. For Telegram: use HTML tags (<b>, <i>, <code>, <pre>, <a href="...">, <blockquote>, <s>, <u>). Escape &, <, > as &amp; &lt; &gt; in regular text.'),
     sender: z.string().optional().describe('Your role/identity name (e.g. "Researcher"). When set, messages appear from a dedicated bot in Telegram.'),
     file_path: z.string().optional().describe('Path to a file to attach (must be within /workspace/group/)'),
     file_caption: z.string().optional().describe('Caption for the file attachment'),

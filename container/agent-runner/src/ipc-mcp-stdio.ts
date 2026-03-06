@@ -97,10 +97,12 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
 \u2022 interval: Milliseconds between runs (e.g., "300000" for 5 minutes, "3600000" for 1 hour)
 \u2022 once: Local time WITHOUT "Z" suffix (e.g., "2026-02-01T15:30:00"). Do NOT use UTC/Z suffix.`,
   {
-    prompt: z.string().describe('What the agent should do when the task runs. For isolated mode, include all necessary context here.'),
+    prompt: z.string().describe('What the agent should do when the task runs (or when the script triggers). For isolated mode, include all necessary context here.'),
     schedule_type: z.enum(['cron', 'interval', 'once']).describe('cron=recurring at specific times, interval=recurring every N ms, once=run once at specific time'),
-    schedule_value: z.string().describe('cron: "*/5 * * * *" | interval: milliseconds like "300000" | once: local timestamp like "2026-02-01T15:30:00" (no Z suffix!)'),
+    schedule_value: z.string().describe('cron: "*/5 * * * *" | interval: milliseconds like "300000" | once: relative like "+60s", "+5m", "+2h" OR local timestamp like "2026-02-01T15:30:00" (no Z suffix!)'),
     context_mode: z.enum(['group', 'isolated']).default('group').describe('group=runs with chat history and memory, isolated=fresh session (include context in prompt)'),
+    task_type: z.enum(['agent', 'script']).default('agent').describe('agent=full Claude agent (default), script=run a bash pre-check first, only wake AI if triggered'),
+    script: z.string().optional().describe('Bash command for pre-check (script type only). Must output JSON: {"triggered": true/false, "summary": "...", "data": [...]}'),
     target_group_jid: z.string().optional().describe('(Main group only) JID of the group to schedule the task for. Defaults to the current group.'),
   },
   async (args) => {
@@ -123,18 +125,22 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
         };
       }
     } else if (args.schedule_type === 'once') {
-      if (/[Zz]$/.test(args.schedule_value) || /[+-]\d{2}:\d{2}$/.test(args.schedule_value)) {
-        return {
-          content: [{ type: 'text' as const, text: `Timestamp must be local time without timezone suffix. Got "${args.schedule_value}" — use format like "2026-02-01T15:30:00".` }],
-          isError: true,
-        };
-      }
-      const date = new Date(args.schedule_value);
-      if (isNaN(date.getTime())) {
-        return {
-          content: [{ type: 'text' as const, text: `Invalid timestamp: "${args.schedule_value}". Use local time format like "2026-02-01T15:30:00".` }],
-          isError: true,
-        };
+      // Allow relative offsets like "+60s", "+5m", "+2h"
+      const isRelative = /^\+\d+[smh]$/.test(args.schedule_value);
+      if (!isRelative) {
+        if (/[Zz]$/.test(args.schedule_value) || /[+-]\d{2}:\d{2}$/.test(args.schedule_value)) {
+          return {
+            content: [{ type: 'text' as const, text: `Timestamp must be local time without timezone suffix. Got "${args.schedule_value}" — use "+60s"/"+5m"/"+2h" for relative, or "2026-02-01T15:30:00" for absolute.` }],
+            isError: true,
+          };
+        }
+        const date = new Date(args.schedule_value);
+        if (isNaN(date.getTime())) {
+          return {
+            content: [{ type: 'text' as const, text: `Invalid timestamp: "${args.schedule_value}". Use "+60s"/"+5m"/"+2h" for relative, or "2026-02-01T15:30:00" for absolute.` }],
+            isError: true,
+          };
+        }
       }
     }
 
@@ -147,6 +153,8 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
       schedule_type: args.schedule_type,
       schedule_value: args.schedule_value,
       context_mode: args.context_mode || 'group',
+      task_type: args.task_type || 'agent',
+      script: args.task_type === 'script' ? args.script : undefined,
       targetJid,
       createdBy: groupFolder,
       timestamp: new Date().toISOString(),

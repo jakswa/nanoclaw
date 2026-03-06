@@ -209,6 +209,8 @@ export async function processTaskIpc(
     schedule_type?: string;
     schedule_value?: string;
     context_mode?: string;
+    task_type?: string;
+    script?: string;
     groupFolder?: string;
     chatJid?: string;
     targetJid?: string;
@@ -284,15 +286,27 @@ export async function processTaskIpc(
           }
           nextRun = new Date(Date.now() + ms).toISOString();
         } else if (scheduleType === 'once') {
-          const scheduled = new Date(data.schedule_value);
-          if (isNaN(scheduled.getTime())) {
-            logger.warn(
-              { scheduleValue: data.schedule_value },
-              'Invalid timestamp',
-            );
-            break;
+          // Support relative offsets like "+60s", "+5m", "+2h"
+          const relMatch = (data.schedule_value as string).match(
+            /^\+(\d+)([smh])$/,
+          );
+          if (relMatch) {
+            const amount = parseInt(relMatch[1], 10);
+            const unit = relMatch[2];
+            const multiplier =
+              unit === 's' ? 1000 : unit === 'm' ? 60_000 : 3_600_000;
+            nextRun = new Date(Date.now() + amount * multiplier).toISOString();
+          } else {
+            const scheduled = new Date(data.schedule_value);
+            if (isNaN(scheduled.getTime())) {
+              logger.warn(
+                { scheduleValue: data.schedule_value },
+                'Invalid timestamp',
+              );
+              break;
+            }
+            nextRun = scheduled.toISOString();
           }
-          nextRun = scheduled.toISOString();
         }
 
         const taskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -300,6 +314,7 @@ export async function processTaskIpc(
           data.context_mode === 'group' || data.context_mode === 'isolated'
             ? data.context_mode
             : 'isolated';
+        const taskType = data.task_type === 'script' ? 'script' : 'agent';
         createTask({
           id: taskId,
           group_folder: targetFolder,
@@ -308,6 +323,8 @@ export async function processTaskIpc(
           schedule_type: scheduleType,
           schedule_value: data.schedule_value,
           context_mode: contextMode,
+          task_type: taskType,
+          script: taskType === 'script' && data.script ? data.script : null,
           next_run: nextRun,
           status: 'active',
           created_at: new Date().toISOString(),
